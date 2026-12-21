@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../calls/call_screen.dart';
 import '../calls/call_history_screen.dart';
 import '../calls/recordings_screen.dart';
+import '../calls/call_service.dart';
+import '../chat/chat_screen.dart';
+import '../chat/chat_service.dart';
 
 class DashboardScreen extends StatefulWidget {
   final String role;
@@ -21,6 +26,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   int selectedIndex = 0;
 
+  // Real data from the backend
+  CallStats? _stats;
+  List<CallRecord> _recentCalls = [];
+  bool _loading = true;
+  String? _error;
+  Timer? _refreshTimer;
+  Timer? _unreadTimer;
+  int _unread = 0; // unread chat messages (sidebar badge)
+
   final List<String> pageTitles = [
     'Dashboard',
     'Calling',
@@ -28,7 +42,94 @@ class _DashboardScreenState extends State<DashboardScreen> {
     'Recordings',
     'Settings',
     'Help & Support',
+    'Messages',
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadData();
+    _loadUnread();
+    _unreadTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _loadUnread(),
+    );
+    // Refresh every 10 seconds while the Dashboard tab is open,
+    // so Pending calls turn into Completed / Missed by themselves.
+    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (selectedIndex == 0) _loadData(silent: true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    _unreadTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadUnread() async {
+    try {
+      final n = await ChatService.fetchUnreadCount();
+      if (!mounted) return;
+      if (n != _unread) setState(() => _unread = n);
+    } catch (_) {
+      // badge is optional - ignore errors
+    }
+  }
+
+  Future<void> _loadData({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final stats = await CallService.fetchStats();
+      final calls = await CallService.fetchCalls(limit: 5);
+      if (!mounted) return;
+      setState(() {
+        _stats = stats;
+        _recentCalls = calls;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        if (!silent) {
+          _error = e.toString().replaceFirst('Exception: ', '');
+        }
+      });
+    }
+  }
+
+  String _statusLabel(String status) =>
+      status.isEmpty ? '' : status[0].toUpperCase() + status.substring(1);
+
+  Color _statusColor(String status) {
+    switch (status) {
+      case 'completed':
+        return Colors.green.shade700;
+      case 'missed':
+        return Colors.red.shade700;
+      default:
+        return Colors.orange.shade800;
+    }
+  }
+
+  String _formatTime(DateTime d) {
+    final now = DateTime.now();
+    final hour = d.hour % 12 == 0 ? 12 : d.hour % 12;
+    final minute = d.minute.toString().padLeft(2, '0');
+    final ampm = d.hour >= 12 ? 'PM' : 'AM';
+    final sameDay =
+        d.year == now.year && d.month == now.month && d.day == now.day;
+    if (sameDay) return '$hour:$minute $ampm';
+    return '${d.day}/${d.month} $hour:$minute $ampm';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -96,6 +197,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'Settings',
           'Manage your account and application preferences here.',
         );
+
+      case 6:
+        return const ChatScreen();
 
       case 5:
         return _buildSimpleModule(
@@ -198,6 +302,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           _menuItem(Icons.call, 'Calling', 1),
           _menuItem(Icons.history, 'Call History', 2),
           _menuItem(Icons.mic, 'Recordings', 3),
+          _menuItem(Icons.chat_bubble_outline, 'Messages', 6),
           _menuItem(Icons.settings, 'Settings', 4),
 
           const Spacer(),
@@ -229,10 +334,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         ),
         dense: true,
+        trailing: (index == 6 && _unread > 0)
+            ? Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.red,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  _unread > 99 ? '99+' : '$_unread',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              )
+            : null,
         onTap: () {
           setState(() {
             selectedIndex = index;
           });
+          // Coming back to the Dashboard? Load fresh numbers.
+          if (index == 0) _loadData(silent: true);
         },
       ),
     );
@@ -282,6 +406,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildStatistics() {
+    final s = _stats;
+    String show(int? v) => (s == null || _loading) ? '-' : '$v';
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final cardWidth = (constraints.maxWidth - 48) / 4;
@@ -290,10 +417,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
           spacing: 16,
           runSpacing: 16,
           children: [
-            _statCard('Total Calls', '128', Icons.call, cardWidth),
-            _statCard('Completed', '96', Icons.call_made, cardWidth),
-            _statCard('Missed Calls', '12', Icons.call_missed, cardWidth),
-            _statCard('Pending', '20', Icons.schedule, cardWidth),
+            _statCard('Total Calls', show(s?.total), Icons.call, cardWidth),
+            _statCard(
+                'Completed', show(s?.completed), Icons.call_made, cardWidth),
+            _statCard('Missed Calls', show(s?.missed), Icons.call_missed,
+                cardWidth),
+            _statCard('Pending', show(s?.pending), Icons.schedule, cardWidth),
           ],
         );
       },
@@ -347,11 +476,76 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Widget _buildRecentCalls() {
-    final calls = [
-      ['Rahul Sharma', 'Student', 'Completed', '10:30 AM'],
-      ['Priya Patel', 'Student', 'Missed', '11:15 AM'],
-      ['Amit Verma', 'Student', 'Completed', '12:00 PM'],
-    ];
+    Widget body;
+
+    if (_loading && _recentCalls.isEmpty) {
+      body = const Padding(
+        padding: EdgeInsets.symmetric(vertical: 30),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    } else if (_error != null) {
+      body = Padding(
+        padding: const EdgeInsets.symmetric(vertical: 20),
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline, color: Colors.red),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Could not load calls: $_error\nIs the backend running on port 3001?',
+                style: const TextStyle(color: Colors.red),
+              ),
+            ),
+            TextButton(
+              onPressed: _loadData,
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      );
+    } else if (_recentCalls.isEmpty) {
+      body = const Padding(
+        padding: EdgeInsets.symmetric(vertical: 30),
+        child: Center(
+          child: Text(
+            'No calls yet. Calls you make will appear here.',
+            style: TextStyle(color: Colors.grey),
+          ),
+        ),
+      );
+    } else {
+      body = SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          columns: const [
+            DataColumn(label: Text('Name')),
+            DataColumn(label: Text('Type')),
+            DataColumn(label: Text('Status')),
+            DataColumn(label: Text('Time')),
+            DataColumn(label: Text('Duration')),
+          ],
+          rows: _recentCalls.map((call) {
+            return DataRow(
+              cells: [
+                DataCell(Text(call.name)),
+                DataCell(Text(call.type)),
+                DataCell(
+                  Text(
+                    _statusLabel(call.status),
+                    style: TextStyle(
+                      color: _statusColor(call.status),
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                DataCell(Text(_formatTime(call.startedAt))),
+                DataCell(Text(call.durationText)),
+              ],
+            );
+          }).toList(),
+        ),
+      );
+    }
 
     return Container(
       width: double.infinity,
@@ -363,33 +557,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Recent Calls',
-            style: TextStyle(
-              fontSize: 19,
-              fontWeight: FontWeight.bold,
-              color: navy,
-            ),
+          Row(
+            children: [
+              const Text(
+                'Recent Calls',
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.bold,
+                  color: navy,
+                ),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Refresh',
+                onPressed: _loadData,
+                icon: const Icon(Icons.refresh, color: navy),
+              ),
+            ],
           ),
-          const SizedBox(height: 20),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              columns: const [
-                DataColumn(label: Text('Name')),
-                DataColumn(label: Text('Type')),
-                DataColumn(label: Text('Status')),
-                DataColumn(label: Text('Time')),
-              ],
-              rows: calls.map((call) {
-                return DataRow(
-                  cells: call.map((value) {
-                    return DataCell(Text(value));
-                  }).toList(),
-                );
-              }).toList(),
-            ),
-          ),
+          const SizedBox(height: 12),
+          body,
         ],
       ),
     );

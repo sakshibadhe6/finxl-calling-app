@@ -7,6 +7,9 @@ import 'user_role.dart';
 class AuthService {
   static const String baseUrl = 'http://localhost:3001/api';
 
+    // TEMPORARY: set to false once the real backend (port 3001) is running
+  static const bool useMockLogin = false;
+
   static UserRole currentRole = UserRole.student;
   static String? token;
   static String? userName;
@@ -15,6 +18,40 @@ class AuthService {
     String email,
     String password,
   ) async {
+        if (useMockLogin) {
+      // Role is guessed from the email, e.g. admin@finxl.com -> admin
+      final prefix = email.trim().toLowerCase().split('@').first;
+      const roles = ['admin', 'operations', 'trainer', 'placement', 'student'];
+      final role = roles.contains(prefix) ? prefix : 'student';
+
+      token = 'mock-token';
+      userName = 'Test ${role[0].toUpperCase()}${role.substring(1)}';
+
+      switch (role) {
+        case 'admin':
+          currentRole = UserRole.admin;
+          break;
+        case 'operations':
+          currentRole = UserRole.operations;
+          break;
+        case 'trainer':
+          currentRole = UserRole.trainer;
+          break;
+        case 'placement':
+          currentRole = UserRole.placement;
+          break;
+        default:
+          currentRole = UserRole.student;
+      }
+
+      return {
+        'id': 1,
+        'name': userName,
+        'email': email.trim(),
+        'role': role,
+      };
+    }
+
     final response = await http.post(
       Uri.parse('$baseUrl/login'),
       headers: {
